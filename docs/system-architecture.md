@@ -47,7 +47,7 @@ Nguyên tắc chính:
 
 ### 2.1 Frontend (`web/`)
 - React 18 + Vite, build ra `dist/` và được Worker phục vụ như static assets (`not_found_handling = "single-page-application"`).
-- Router tự viết theo `location.hash` (`#/`, `#/doc/:id`, `#/new`, `#/admin`, `#/account`).
+- Router tự viết theo `location.hash` (`#/`, `#/doc/:id`, `#/new`, `#/auto`, `#/admin`, `#/account`).
 - Giao diện: `App.tsx` (đăng nhập, danh sách có thẻ loại + bộ lọc, chi tiết, form upload/sửa, Cấu hình admin), `Preview.tsx` (xem PDF/ảnh/Word/Excel), `extract.ts` (đọc chữ từ Word/Excel để gửi cho AI), `api.ts` (gọi API, kiểu dữ liệu, danh sách `LOAI`).
 - Thư viện nặng (`docx-preview`, `xlsx`, `jszip`) được **nạp động**, chỉ tải khi người dùng mở văn bản Word/Excel hoặc dùng AI với file Word/Excel.
 
@@ -123,22 +123,24 @@ Prompt và tên model nằm trong `src/worker/ai.ts` (`EXTRACT_PROMPT`, `GEMINI_
 ### 4.7 Đổi folder gốc Drive
 Admin lưu link/ID mới → ghi `settings` và **xóa cache `drive_folders`** của hướng đó. Văn bản cũ vẫn trỏ đúng file theo `drive_file_id` (không phụ thuộc folder); chỉ văn bản upload sau mới vào folder mới.
 
-### 4.8 Upload tự động từ folder Drive dùng chung
-Admin bật ở tab **Upload tự động** (folder nguồn lưu ở `settings.import_folder`). Cron Trigger `* * * * *` gọi `scheduled()` → `runImportTick` (`src/worker/import.ts`):
+### 4.8 Upload tự động
+Người có quyền ghi vào mục **⚡ Upload tự động** (`#/auto`), chọn nhiều file rồi bấm Upload. Trình duyệt gửi lần lượt từng file:
 ```
-mỗi phút: đọc settings → (tắt / chưa đủ giãn cách import_interval phút → thoát)
-        → khóa import_lock (UPDATE có điều kiện, chống 2 lượt chồng nhau)
-        → pickFile: liệt kê folder nguồn (cũ nhất trước), bỏ file đã lỗi ≥ 2 lần hoặc đang nghỉ 15 phút chờ thử lại
-        → importOne (tối đa 1 file/lượt):
-            kiểm tra đuôi/kích thước → tải file → AI trích xuất (docx/xlsx đọc chữ ngay trên Worker, src/worker/zip.ts)
-            → ensureFolder("den", loại) → relocateFile (moveFile giữ nguyên ID; không có quyền thì chép + xóa bản gốc)
-            → INSERT documents (huong='den', ngay_nhan=hôm nay, created_by=admin lưu cấu hình) → audit_log("auto_import")
-        → lỗi ở khâu nào: ghi import_errors (file, khâu, nội dung, số lần); đủ 2 lần thì ngừng, chờ admin "Thử lại"
+POST /api/import/files → kiểm đuôi/kích thước → uploadFile vào "Văn bản đến / _Chờ xử lý" → INSERT import_queue
 ```
-- **Rate limit:** mỗi lượt chỉ 1 file, giãn cách tối thiểu `import_interval` phút (mặc định 1) nên số lần gọi Gemini/Drive bị chặn trên.
-- **File lỗi không bị mất:** vẫn nằm trong folder nguồn; chỉ file thành công mới rời folder nguồn.
-- Trường AI không đọc được: loại → "Khác", đơn vị → "Chưa xác định", trích yếu → tên file; có ghi chú trong `ghi_chu` để người kiểm tra biết. Văn bản tự động **không** được đánh dấu đã đọc cho admin.
-- Hỗ trợ: PDF, ảnh, .txt, .docx, .xlsx. Không hỗ trợ trích xuất: .doc, .xls, .ppt, .pptx, Google Docs/Sheets (báo lỗi khâu "Kiểm tra file"/"Trích xuất bằng AI").
+App upload bằng token của chủ nên **file thuộc sở hữu tài khoản Google của app**, không phải của người dùng. Sau đó Cron Trigger `* * * * *` gọi `scheduled()` → `runImportTick` (`src/worker/import.ts`):
+```
+mỗi phút: (chưa đủ giãn cách import_interval phút → thoát) → khóa import_lock
+        → lấy file chờ lâu nhất trong import_queue, tính 1 lượt thử
+        → tải file → AI trích xuất (docx/xlsx đọc chữ trên Worker, src/worker/zip.ts)
+        → ensureFolder("den", loại) → moveFile
+        → INSERT documents (huong='den', ngay_nhan=hôm nay, created_by=người upload) → audit_log("auto_import")
+        → lỗi: ghi khâu + nội dung vào dòng hàng đợi; đủ 2 lần thì ngừng, chờ "Thử lại"
+```
+- **Rate limit:** mỗi lượt 1 file cho **toàn hệ thống**; admin đặt giãn cách `import_interval` (1–60 phút, mặc định 1) ở Cấu hình → Upload tự động.
+- **Hàng đợi** `import_queue` (migration `0004_upload_queue.sql`): người dùng thấy file của mình, admin thấy tất cả; được "Thử lại" hoặc "Bỏ" (đưa file vào thùng rác). Dòng đã xong tự xóa sau 7 ngày.
+- Trường AI không đọc được: loại → "Khác", đơn vị → "Chưa xác định", trích yếu → tên file; có ghi chú trong `ghi_chu`. Văn bản tự động **không** được đánh dấu đã đọc cho người upload, để họ mở lại kiểm tra.
+- Hỗ trợ: PDF, ảnh, .txt, .docx, .xlsx, tối đa 15 MB/file; định dạng khác bị từ chối ngay khi chọn.
 
 ## 5. Bảo mật
 

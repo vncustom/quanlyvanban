@@ -1,9 +1,9 @@
 import { Hono, Context } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { Env, LOAI, MAX_FILE, ALLOWED_EXT, hashPassword, verifyPassword, sha256Hex, norm, extractFolderId } from "./util";
-import { ensureFolder, uploadFile, downloadFile, trashFile, moveFile } from "./drive";
+import { ensureFolder, ensureStagingFolder, uploadFile, downloadFile, trashFile, moveFile } from "./drive";
 import { AiError, AiInput, AI_MAX_FILE, aiMimeFor, extractWithAi } from "./ai";
-import { runImportTick } from "./import";
+import { runImportTick, checkAutoFile, MIME_BY_EXT, MAX_ATTEMPTS, LOCK_MINUTES } from "./import";
 
 type User = { id: number; username: string; full_name: string; role: "admin" | "write" | "read" };
 type Ctx = Context<{ Bindings: Env; Variables: { user: User } }>;
@@ -258,6 +258,73 @@ app.delete("/api/docs/:id", auth, async (c) => {
   return c.json({ ok: true });
 });
 
+// ---------- Upload tự động (hàng đợi) ----------
+// Nhận từng file một; app tự upload lên Drive nên file thuộc sở hữu tài khoản Google của app. Cron xử lý sau.
+app.post("/api/import/files", auth, needWrite, async (c) => {
+  const file = (await c.req.formData()).get("file");
+  if (!(file instanceof File) || !file.size) return c.json({ error: "Chưa chọn file" }, 400);
+  const invalid = checkAutoFile(file.name, file.size);
+  if (invalid) return c.json({ error: invalid }, 400);
+  const mime = MIME_BY_EXT[file.name.split(".").pop()!.toLowerCase()];
+  const driveId = await uploadFile(c.env, await ensureStagingFolder(c.env), file.name, mime, await file.arrayBuffer());
+  try {
+    await c.env.DB.prepare("INSERT INTO import_queue(file_id,file_name,mime,size,user_id) VALUES (?,?,?,?,?)")
+      .bind(driveId, file.name, mime, file.size, c.get("user").id).run();
+  } catch (e) {
+    try { await trashFile(c.env, driveId); } catch (x) { console.error(x); }
+    throw e;
+  }
+  await audit(c, "auto_upload", null, file.name);
+  return c.json({ ok: true }, 201);
+});
+
+// Đang được cron xử lý (không cho bỏ/thử lại giữa chừng)
+const busy = (t = "") => `(IFNULL(${t}stage,'')='processing' AND ${t}updated_at>datetime('now','-${LOCK_MINUTES} minutes'))`;
+
+// User thấy file của mình; admin thêm ?all=1 để thấy của mọi người
+app.get("/api/import/queue", auth, needWrite, async (c) => {
+  const u = c.get("user");
+  const all = u.role === "admin" && c.req.query("all") === "1";
+  const { results } = await c.env.DB.prepare(
+    `SELECT q.file_id,q.file_name,q.stage,q.message,q.doc_id,q.updated_at,u.full_name AS nguoi_tao,d.loai,
+       CASE WHEN q.doc_id IS NOT NULL THEN 'done' WHEN ${busy("q.")} THEN 'processing'
+            WHEN q.attempts>=${MAX_ATTEMPTS} THEN 'failed' WHEN q.attempts>0 THEN 'retry' ELSE 'waiting' END AS status
+     FROM import_queue q JOIN users u ON u.id=q.user_id LEFT JOIN documents d ON d.id=q.doc_id
+     ${all ? "" : "WHERE q.user_id=?"}
+     ORDER BY q.doc_id IS NOT NULL, CASE WHEN q.doc_id IS NULL THEN q.created_at END, q.updated_at DESC, q.rowid LIMIT 200`
+  ).bind(...(all ? [] : [u.id])).all();
+  const s = await c.env.DB.prepare("SELECT value FROM settings WHERE key='import_interval'").first<{ value: string }>();
+  const w = await c.env.DB.prepare("SELECT COUNT(*) n FROM import_queue WHERE doc_id IS NULL AND attempts<?").bind(MAX_ATTEMPTS).first<{ n: number }>();
+  return c.json({ interval: Number(s?.value) || 1, waiting: w!.n, items: results });
+});
+
+// Người upload hoặc admin
+async function ownQueueItem(c: Ctx) {
+  const q = await c.env.DB.prepare("SELECT file_id,file_name,user_id,doc_id FROM import_queue WHERE file_id=?").bind(c.req.param("id")).first<any>();
+  const u = c.get("user");
+  if (!q || (u.role !== "admin" && q.user_id !== u.id)) return null;
+  return q;
+}
+
+app.post("/api/import/queue/:id/retry", auth, needWrite, async (c) => {
+  const q = await ownQueueItem(c);
+  if (!q) return c.json({ error: "Không tìm thấy" }, 404);
+  await c.env.DB.prepare(`UPDATE import_queue SET attempts=0, stage=NULL, message=NULL WHERE file_id=? AND doc_id IS NULL AND NOT ${busy()}`).bind(q.file_id).run();
+  return c.json({ ok: true });
+});
+
+// Bỏ file chưa xử lý khỏi hàng đợi (kèm đưa file trên Drive vào thùng rác)
+app.delete("/api/import/queue/:id", auth, needWrite, async (c) => {
+  const q = await ownQueueItem(c);
+  if (!q) return c.json({ error: "Không tìm thấy" }, 404);
+  const r = await c.env.DB.prepare(`DELETE FROM import_queue WHERE file_id=? AND doc_id IS NULL AND NOT ${busy()}`).bind(q.file_id).run();
+  if (!r.meta.changes) return c.json({ error: "File đang được xử lý hoặc đã xử lý xong" }, 409);
+  const used = await c.env.DB.prepare("SELECT 1 x FROM documents WHERE drive_file_id=?").bind(q.file_id).first();
+  if (!used) try { await trashFile(c.env, q.file_id); } catch (e) { console.error(e); }
+  await audit(c, "auto_remove", null, q.file_name);
+  return c.json({ ok: true });
+});
+
 // ---------- Admin ----------
 app.get("/api/admin/users", auth, needAdmin, async (c) => {
   const { results } = await c.env.DB.prepare(
@@ -300,45 +367,13 @@ app.put("/api/admin/settings", auth, needAdmin, async (c) => {
     await c.env.DB.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)").bind(k, id).run();
     await c.env.DB.prepare("DELETE FROM drive_folders WHERE huong=?").bind(huong).run();
   }
-  // Upload tự động: bật/tắt, folder nguồn, giãn cách giữa 2 văn bản
-  const put = (k: string, v: string) => c.env.DB.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)").bind(k, v).run();
-  if (b.import_folder !== undefined) {
-    const id = b.import_folder ? extractFolderId(b.import_folder) : "";
-    if (b.import_folder && !id) return c.json({ error: "Link/ID folder upload tự động không hợp lệ" }, 400);
-    await put("import_folder", id);
-  }
+  // Upload tự động: admin chỉ cấu hình giãn cách giữa 2 văn bản
   if (b.import_interval !== undefined) {
     const n = Math.floor(Number(b.import_interval));
     if (!(n >= 1 && n <= 60)) return c.json({ error: "Khoảng cách giữa 2 văn bản phải từ 1 đến 60 phút" }, 400);
-    await put("import_interval", String(n));
+    await c.env.DB.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES ('import_interval',?)").bind(String(n)).run();
   }
-  if (b.import_enabled !== undefined) {
-    if (b.import_enabled) {
-      const cur = await c.env.DB.prepare("SELECT key,value FROM settings WHERE key IN ('import_folder','drive_folder_den')").all<{ key: string; value: string }>();
-      const m = Object.fromEntries(cur.results.map((r) => [r.key, r.value]));
-      if (!m.import_folder) return c.json({ error: "Chưa nhập folder Drive nguồn cho upload tự động" }, 400);
-      if (!m.drive_folder_den) return c.json({ error: 'Chưa cấu hình folder gốc "Văn bản đến" ở tab Google Drive' }, 400);
-    }
-    await put("import_enabled", b.import_enabled ? "1" : "0");
-  }
-  if (b.import_folder !== undefined || b.import_enabled !== undefined) await put("import_user_id", String(c.get("user").id)); // văn bản tự động đứng tên admin này
   await audit(c, "settings", null);
-  return c.json({ ok: true });
-});
-
-// Lỗi của upload tự động (mục riêng cho admin)
-app.get("/api/admin/import/errors", auth, needAdmin, async (c) => {
-  const { results } = await c.env.DB.prepare(
-    "SELECT file_id,file_name,stage,message,attempts,created_at,updated_at FROM import_errors ORDER BY updated_at DESC LIMIT 200"
-  ).all();
-  return c.json(results);
-});
-
-// "Thử lại" = xóa dòng lỗi để lượt cron sau nhặt lại file (không truyền file_id: thử lại tất cả)
-app.post("/api/admin/import/retry", auth, needAdmin, async (c) => {
-  const { file_id } = await c.req.json<{ file_id?: string }>().catch(() => ({} as { file_id?: string }));
-  if (file_id) await c.env.DB.prepare("DELETE FROM import_errors WHERE file_id=?").bind(file_id).run();
-  else await c.env.DB.prepare("DELETE FROM import_errors").run();
   return c.json({ ok: true });
 });
 
@@ -353,7 +388,7 @@ app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
 
 export default {
   fetch: app.fetch,
-  // Cron mỗi phút (xem [triggers] trong wrangler.toml): upload tự động từ folder Drive dùng chung
+  // Cron mỗi phút (xem [triggers] trong wrangler.toml): xử lý hàng đợi upload tự động
   scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
     ctx.waitUntil(runImportTick(env).catch((e) => console.error("runImportTick:", e)));
   },

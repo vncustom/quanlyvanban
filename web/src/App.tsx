@@ -32,6 +32,7 @@ export default function App() {
         <h1>📁 Quản lý văn bản</h1>
         <a href="#/">Tra cứu</a>
         {canWrite && <a href="#/new">+ Upload văn bản</a>}
+        {canWrite && <a href="#/auto">⚡ Upload tự động</a>}
         {user.role === "admin" && <a href="#/admin">Cấu hình</a>}
         <a href="#/account" className="muted">{user.full_name}</a>
         <button className="ghost" onClick={logout}>Đăng xuất</button>
@@ -39,6 +40,7 @@ export default function App() {
       <main>
         {route === "doc" ? <DocView id={arg} user={user} />
           : route === "new" && canWrite ? <DocForm />
+          : route === "auto" && canWrite ? <AutoUpload />
           : route === "admin" && user.role === "admin" ? <Admin me={user} />
           : route === "account" ? <Account />
           : <DocList />}
@@ -347,84 +349,169 @@ function AdminDrive() {
 }
 
 const STAGE: Record<string, string> = {
-  validate: "Kiểm tra file", list: "Đọc folder nguồn", download: "Tải file từ Drive", extract: "Trích xuất bằng AI",
+  validate: "Kiểm tra file", download: "Tải file từ Drive", extract: "Trích xuất bằng AI",
   folder: "Tạo/tìm thư mục đích", move: "Chuyển file sang thư mục đích", save: "Lưu dữ liệu",
 };
 
-function AdminImport() {
-  const [s, setS] = useState<any>({ import_enabled: "0", import_folder: "", import_interval: "1" });
-  const [errs, setErrs] = useState<any[]>([]), [msg, setMsg] = useState(""), [err, setErr] = useState("");
-  const [folder, setFolder] = useState(""), [interval, setInterval_] = useState("1"), [loaded, setLoaded] = useState(false);
-  const loadErrs = () => api("/admin/import/errors").then(setErrs).catch(() => {});
-  const loadAll = () => api("/admin/settings").then((x) => { setS(x); return x; });
+type QueueData = { interval: number; waiting: number; items: any[] };
+
+function useQueue(all: boolean) {
+  const [data, setData] = useState<QueueData | null>(null);
+  const load = () => api<QueueData>("/import/queue" + (all ? "?all=1" : "")).then(setData).catch(() => {});
   useEffect(() => {
-    loadAll().then((x) => { setFolder(x.import_folder || ""); setInterval_(x.import_interval || "1"); setLoaded(true); });
-    loadErrs();
-    const t = window.setInterval(() => { loadAll(); loadErrs(); }, 30000);
+    load();
+    const t = window.setInterval(load, 15000);
     return () => window.clearInterval(t);
   }, []);
-  const on = s.import_enabled === "1";
-  const save = async (enabled: boolean) => {
-    setMsg(""); setErr("");
-    try {
-      await api("/admin/settings", { method: "PUT", body: { import_folder: folder, import_interval: Number(interval), import_enabled: enabled } });
-      setMsg(enabled ? "Đã lưu và bật upload tự động." : "Đã lưu cấu hình.");
-      loadAll();
-    } catch (x: any) { setErr(x.message); }
+  return { data, load };
+}
+
+function QueueTable({ items, showUser, reload }: { items: any[]; showUser?: boolean; reload: () => void }) {
+  const [err, setErr] = useState("");
+  const act = async (path: string, method: string) => {
+    setErr("");
+    try { await api(path, { method }); } catch (x: any) { setErr(x.message); }
+    reload();
   };
-  const retry = async (file_id?: string) => { await api("/admin/import/retry", { body: file_id ? { file_id } : {} }); loadErrs(); };
-  const fmt = (iso: string) => (iso ? new Date(iso).toLocaleString("vi-VN") : "—");
-  const fmtDb = (x: string) => new Date(x.replace(" ", "T") + "Z").toLocaleString("vi-VN");
-  const sys = errs.find((e) => e.file_id === "_system");
-  const fileErrs = errs.filter((e) => e.file_id !== "_system");
+  const url = (q: any) => "/import/queue/" + encodeURIComponent(q.file_id);
+  const remove = (q: any) => { if (confirm(`Bỏ "${q.file_name}" khỏi hàng đợi? File trên Drive sẽ được chuyển vào thùng rác.`)) act(url(q), "DELETE"); };
+  const status = (q: any) => {
+    if (q.status === "done") return q.loai ? <span className="ok">✓ Xong · {q.loai}</span> : <span className="muted">Văn bản đã bị xóa</span>;
+    if (q.status === "processing") return <b>Đang xử lý…</b>;
+    if (q.status === "waiting") return <span className="muted">Đang chờ</span>;
+    const where = q.stage === "processing" ? "Bị gián đoạn khi đang xử lý" : `Lỗi khâu “${STAGE[q.stage] || q.stage}”: ${q.message}`;
+    return <span className="err">{where}{q.status === "retry" ? " (sẽ tự thử lại sau 15 phút)" : ""}</span>;
+  };
+  return (
+    <>
+      {err && <p className="err" style={{ padding: "0 12px" }}>{err}</p>}
+      <table>
+        <thead><tr><th>File</th>{showUser && <th>Người upload</th>}<th>Trạng thái</th><th></th></tr></thead>
+        <tbody>
+          {items.map((q) => (
+            <tr key={q.file_id}>
+              <td>{q.status === "done" && q.loai ? <a href={"#/doc/" + q.doc_id}>{q.file_name}</a> : q.file_name}</td>
+              {showUser && <td>{q.nguoi_tao}</td>}
+              <td>{status(q)}</td>
+              <td><div className="row">
+                {(q.status === "failed" || q.status === "retry") && <button className="ghost" onClick={() => act(url(q) + "/retry", "POST")}>Thử lại</button>}
+                {q.status !== "done" && q.status !== "processing" && <button className="ghost" onClick={() => remove(q)}>Bỏ</button>}
+              </div></td>
+            </tr>
+          ))}
+          {!items.length && <tr><td colSpan={showUser ? 4 : 3} className="muted">Chưa có file nào.</td></tr>}
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+const AUTO_ACCEPT = ".pdf,.png,.jpg,.jpeg,.txt,.docx,.xlsx";
+const AUTO_MAX = 15 * 1024 * 1024;
+
+function AutoUpload() {
+  const [files, setFiles] = useState<{ file: File; err?: string }[]>([]);
+  const [busy, setBusy] = useState(false), [msg, setMsg] = useState("");
+  const { data, load } = useQueue(false);
+
+  // Đang gửi file mà đóng/tải lại trang thì các file chưa gửi sẽ mất -> cảnh báo
+  useEffect(() => {
+    if (!busy) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    addEventListener("beforeunload", warn);
+    return () => removeEventListener("beforeunload", warn);
+  }, [busy]);
+
+  const add = (list: FileList | null) => {
+    const picked = Array.from(list ?? []).map((file) => ({
+      file,
+      err: !AUTO_ACCEPT.split(",").includes("." + extOf(file.name)) ? "Định dạng chưa hỗ trợ" : file.size > AUTO_MAX ? "Quá 15MB" : !file.size ? "File rỗng" : undefined,
+    }));
+    const key = (f: File) => `${f.name}|${f.size}|${f.lastModified}`;
+    setFiles((cur) => [...cur, ...picked.filter((p) => !cur.some((c) => key(c.file) === key(p.file)))]);
+    setMsg("");
+  };
+  const valid = files.filter((f) => !f.err);
+
+  // Gửi lần lượt từng file; file gửi được thì rời danh sách chọn và sang bảng tiến trình
+  const upload = async () => {
+    setBusy(true); setMsg("");
+    let ok = 0;
+    for (const { file } of valid) {
+      try {
+        const fd = new FormData();
+        fd.append("file", file);
+        await api("/import/files", { body: fd });
+        ok++;
+        setFiles((cur) => cur.filter((c) => c.file !== file));
+        load();
+      } catch (x: any) {
+        setFiles((cur) => cur.map((c) => (c.file === file ? { file, err: x.message } : c)));
+      }
+    }
+    setMsg(ok ? `✓ Đã upload ${ok}/${valid.length} file. Bạn có thể đóng trang, hệ thống tự xử lý lần lượt.` : "");
+    setBusy(false);
+  };
+
+  return (
+    <>
+      <div className="card">
+        <h2 style={{ marginTop: 0 }}>Upload tự động</h2>
+        <p className="muted">
+          Chọn nhiều văn bản rồi bấm Upload. AI đọc từng văn bản, tự điền thông tin và xếp vào “Văn bản đến / &lt;Loại&gt;”, ngày nhận là ngày xử lý.
+          {data ? ` Cứ ${data.interval} phút xử lý 1 văn bản; toàn hệ thống đang chờ ${data.waiting}.` : ""} Bạn nên mở lại từng văn bản để kiểm tra.
+        </p>
+        <label>Chọn file (PDF, ảnh, .txt, .docx, .xlsx — mỗi file tối đa 15MB)</label>
+        <input type="file" multiple accept={AUTO_ACCEPT} disabled={busy} onChange={(e) => { add(e.target.files); e.target.value = ""; }} />
+        {files.length > 0 && (
+          <table style={{ marginTop: 8 }}>
+            <tbody>
+              {files.map((f, i) => (
+                <tr key={i}>
+                  <td>{f.file.name}</td>
+                  <td className="muted">{(f.file.size / 1024 / 1024).toFixed(2)} MB</td>
+                  <td className="err">{f.err}</td>
+                  <td><button type="button" className="ghost" disabled={busy} onClick={() => setFiles(files.filter((x) => x !== f))}>Bỏ</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        {msg && <p className="ok">{msg}</p>}
+        <div className="row" style={{ marginTop: 12 }}>
+          <button disabled={busy || !valid.length} onClick={upload}>{busy ? "Đang upload…" : `Upload${valid.length ? ` ${valid.length} file` : ""}`}</button>
+        </div>
+      </div>
+      <div className="card" style={{ padding: 0, overflowX: "auto" }}>
+        <div style={{ padding: 12 }}><b>File của bạn</b> <span className="muted">(file đã xong được giữ ở đây 7 ngày)</span></div>
+        <QueueTable items={data?.items ?? []} reload={load} />
+      </div>
+    </>
+  );
+}
+
+function AdminImport() {
+  const [interval, setInterval_] = useState("1"), [loaded, setLoaded] = useState(false);
+  const [msg, setMsg] = useState(""), [err, setErr] = useState("");
+  const { data, load } = useQueue(true);
+  useEffect(() => { api("/admin/settings").then((x) => { setInterval_(x.import_interval || "1"); setLoaded(true); }); }, []);
+  const save = async () => {
+    setMsg(""); setErr("");
+    try { await api("/admin/settings", { method: "PUT", body: { import_interval: Number(interval) } }); setMsg("Đã lưu cấu hình."); load(); }
+    catch (x: any) { setErr(x.message); }
+  };
 
   return (
     <>
       <div className="card" style={{ maxWidth: 720 }}>
-        <p className="muted">
-          Bỏ văn bản vào folder Google Drive dưới đây (chia sẻ quyền chỉnh sửa cho tài khoản Google của app). Mỗi lần chạy app xử lý <b>1 văn bản</b>: AI trích xuất → chuyển file vào
-          “Văn bản đến / &lt;Loại&gt;” → điền thông tin. Xong file không còn trong folder nguồn. Văn bản tự động luôn là <b>Văn bản đến</b>, ngày nhận là ngày xử lý, người upload là admin lưu cấu hình.
-        </p>
-        <label>Folder nguồn (link hoặc ID)</label>
-        <input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="https://drive.google.com/drive/folders/…" />
-        <div style={{ height: 10 }} />
         <label>Khoảng cách giữa 2 văn bản (phút, 1–60) — tránh vượt rate limit API</label>
         <input type="number" min={1} max={60} style={{ maxWidth: 120 }} value={interval} onChange={(e) => setInterval_(e.target.value)} />
-        <p style={{ margin: "12px 0 4px" }}>
-          Trạng thái: <b className={on ? "ok" : "muted"}>{on ? "ĐANG BẬT" : "Đang tắt"}</b>
-          {" · "}Lần chạy gần nhất: {fmt(s.import_last_run)}{s.import_last_msg ? ` — ${s.import_last_msg}` : ""}
-        </p>
         {err && <p className="err">{err}</p>}{msg && <p className="ok">{msg}</p>}
-        <div className="row" style={{ marginTop: 8 }}>
-          {!on && <button disabled={!loaded} onClick={() => save(true)}>Lưu và bật</button>}
-          {on && <button disabled={!loaded} onClick={() => save(true)}>Lưu cấu hình</button>}
-          {on && <button className="ghost" onClick={() => save(false)}>Tắt</button>}
-        </div>
+        <div style={{ height: 12 }} /><button disabled={!loaded} onClick={save}>Lưu cấu hình</button>
       </div>
-
       <div className="card" style={{ padding: 0, overflowX: "auto" }}>
-        <div style={{ padding: 12 }} className="row">
-          <b>Lỗi upload tự động ({fileErrs.length})</b>
-          {fileErrs.length > 0 && <button className="ghost" onClick={() => retry()}>Thử lại tất cả</button>}
-        </div>
-        {sys && <p className="err" style={{ padding: "0 12px" }}>Lỗi hệ thống — khâu “{STAGE[sys.stage] || sys.stage}”: {sys.message} <span className="muted">({fmtDb(sys.updated_at)})</span></p>}
-        <table>
-          <thead><tr><th>File</th><th>Khâu lỗi</th><th>Chi tiết</th><th>Lần thử</th><th>Lúc</th><th></th></tr></thead>
-          <tbody>
-            {fileErrs.map((e) => (
-              <tr key={e.file_id}>
-                <td><a href={`https://drive.google.com/file/d/${e.file_id}/view`} target="_blank" rel="noreferrer">{e.file_name}</a></td>
-                <td>{STAGE[e.stage] || e.stage}</td>
-                <td>{e.message}</td>
-                <td>{e.attempts >= 2 ? "Đã dừng" : `${e.attempts}/2`}</td>
-                <td>{fmtDb(e.updated_at)}</td>
-                <td><button className="ghost" onClick={() => retry(e.file_id)}>Thử lại</button></td>
-              </tr>
-            ))}
-            {!fileErrs.length && <tr><td colSpan={6} className="muted">Không có lỗi.</td></tr>}
-          </tbody>
-        </table>
-        <p className="muted" style={{ padding: "0 12px 12px" }}>File lỗi vẫn nằm nguyên trong folder nguồn. Sau mỗi lần lỗi app nghỉ 15 phút rồi tự thử lại 1 lần; thất bại lần thứ 2 thì ngừng; sửa nguyên nhân (hoặc thay file) rồi bấm “Thử lại”.</p>
+        <div style={{ padding: 12 }}><b>Hàng đợi của mọi người</b> <span className="muted">(đang chờ {data?.waiting ?? 0})</span></div>
+        <QueueTable items={data?.items ?? []} showUser reload={load} />
       </div>
     </>
   );
