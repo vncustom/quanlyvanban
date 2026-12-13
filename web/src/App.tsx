@@ -26,6 +26,18 @@ export default function App() {
   const canWrite = user.role !== "read";
   const [, route, arg] = hash.split("/");
 
+  // Server chặn mọi API khác khi cờ còn bật nên chỉ hiện trang đổi mật khẩu
+  if (user.must_change_password) return (
+    <>
+      <header>
+        <h1>📁 Quản lý văn bản</h1>
+        <span className="muted">{user.full_name}</span>
+        <button className="ghost" onClick={logout}>Đăng xuất</button>
+      </header>
+      <main><Account forced onDone={() => { setUser({ ...user, must_change_password: 0 }); go("#/"); }} /></main>
+    </>
+  );
+
   return (
     <>
       <header>
@@ -263,16 +275,17 @@ function DocForm({ doc, isAdmin, onDone }: { doc?: Doc; isAdmin?: boolean; onDon
   );
 }
 
-function Account() {
+function Account({ forced, onDone }: { forced?: boolean; onDone?: () => void }) {
   const [o, setO] = useState(""), [n, setN] = useState(""), [msg, setMsg] = useState(""), [err, setErr] = useState("");
   const submit = async (e: FormEvent) => {
     e.preventDefault(); setMsg(""); setErr("");
-    try { await api("/change-password", { body: { old_password: o, new_password: n } }); setMsg("Đã đổi mật khẩu"); setO(""); setN(""); }
+    try { await api("/change-password", { body: { old_password: o, new_password: n } }); setMsg("Đã đổi mật khẩu"); setO(""); setN(""); onDone?.(); }
     catch (x: any) { setErr(x.message); }
   };
   return (
     <form className="card" style={{ maxWidth: 380 }} onSubmit={submit}>
       <h2 style={{ marginTop: 0 }}>Đổi mật khẩu</h2>
+      {forced && <p>Bạn đang dùng mật khẩu ban đầu hoặc mật khẩu vừa được đặt lại. Hãy đổi mật khẩu để tiếp tục sử dụng.</p>}
       <label>Mật khẩu hiện tại</label><input type="password" value={o} onChange={(e) => setO(e.target.value)} />
       <div style={{ height: 10 }} /><label>Mật khẩu mới (tối thiểu 6 ký tự)</label><input type="password" value={n} onChange={(e) => setN(e.target.value)} />
       {err && <p className="err">{err}</p>}{msg && <p className="ok">{msg}</p>}
@@ -304,7 +317,7 @@ function AdminUsers({ me }: { me: User }) {
     catch (x: any) { setMsg(x.message); }
   };
   const reset = async (u: any) => {
-    if (!confirm(`Đặt lại mật khẩu của ${u.full_name} về 654321?`)) return;
+    if (!confirm(`Đặt lại mật khẩu của ${u.full_name} về 654321? Người dùng sẽ phải đổi mật khẩu khi đăng nhập.`)) return;
     await api(`/admin/users/${u.id}/reset-password`, { body: {} }); setMsg("Đã đặt lại mật khẩu " + u.username);
   };
   const shown = list.filter((u) => (u.full_name + u.username + (u.phong ?? "")).toLowerCase().includes(q.toLowerCase()));

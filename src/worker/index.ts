@@ -1,11 +1,11 @@
 import { Hono, Context } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
-import { Env, LOAI, MAX_FILE, ALLOWED_EXT, hashPassword, verifyPassword, sha256Hex, norm, extractFolderId } from "./util";
+import { Env, LOAI, MAX_FILE, ALLOWED_EXT, DEFAULT_PASSWORD, hashPassword, verifyPassword, sha256Hex, norm, extractFolderId } from "./util";
 import { ensureFolder, ensureStagingFolder, uploadFile, downloadFile, trashFile, moveFile } from "./drive";
 import { AiError, AiInput, AI_MAX_FILE, aiMimeFor, extractWithAi } from "./ai";
 import { runImportTick, checkAutoFile, MIME_BY_EXT, MAX_ATTEMPTS, LOCK_MINUTES } from "./import";
 
-type User = { id: number; username: string; full_name: string; role: "admin" | "write" | "read" };
+type User = { id: number; username: string; full_name: string; role: "admin" | "write" | "read"; must_change_password: number };
 type Ctx = Context<{ Bindings: Env; Variables: { user: User } }>;
 
 const app = new Hono<{ Bindings: Env; Variables: { user: User } }>();
@@ -34,9 +34,12 @@ const auth = async (c: Ctx, next: () => Promise<void>) => {
   const sid = getCookie(c, "sid");
   if (!sid) return c.json({ error: "Chưa đăng nhập" }, 401);
   const row = await c.env.DB.prepare(
-    "SELECT u.id,u.username,u.full_name,u.role FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=? AND s.expires_at>? AND u.active=1"
+    "SELECT u.id,u.username,u.full_name,u.role,u.must_change_password FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=? AND s.expires_at>? AND u.active=1"
   ).bind(await sha256Hex(sid), Date.now()).first<User>();
   if (!row) return c.json({ error: "Phiên hết hạn" }, 401);
+  // Chưa đổi mật khẩu ban đầu thì chỉ được xem mình là ai và đổi mật khẩu (logout không qua auth)
+  if (row.must_change_password && !["/api/me", "/api/change-password"].includes(c.req.path))
+    return c.json({ error: "Bạn cần đổi mật khẩu trước khi sử dụng" }, 403);
   c.set("user", row);
   await next();
 };
@@ -48,16 +51,21 @@ const needAdmin = async (c: Ctx, next: () => Promise<void>) =>
 // ---------- Auth ----------
 app.post("/api/login", async (c) => {
   const { username, password } = await c.req.json<{ username: string; password: string }>();
-  const u = await c.env.DB.prepare("SELECT id,username,full_name,role,password_hash,active FROM users WHERE username=?")
+  const u = await c.env.DB.prepare("SELECT id,username,full_name,role,password_hash,active,must_change_password FROM users WHERE username=?")
     .bind((username || "").trim()).first<any>();
   if (!u || !u.active || !(await verifyPassword(password || "", u.password_hash)))
     return c.json({ error: "Sai tên đăng nhập hoặc mật khẩu" }, 401);
+  // Bắt cả tài khoản có từ trước khi có cờ này
+  if (password === DEFAULT_PASSWORD && !u.must_change_password) {
+    await c.env.DB.prepare("UPDATE users SET must_change_password=1 WHERE id=?").bind(u.id).run();
+    u.must_change_password = 1;
+  }
   const token = crypto.randomUUID() + crypto.randomUUID();
   await c.env.DB.prepare("DELETE FROM sessions WHERE expires_at<?").bind(Date.now()).run();
   await c.env.DB.prepare("INSERT INTO sessions(id,user_id,expires_at) VALUES (?,?,?)")
     .bind(await sha256Hex(token), u.id, Date.now() + SESSION_DAYS * 864e5).run();
   setCookie(c, "sid", token, { httpOnly: true, secure: true, sameSite: "Lax", path: "/", maxAge: SESSION_DAYS * 86400 });
-  return c.json({ id: u.id, username: u.username, full_name: u.full_name, role: u.role });
+  return c.json({ id: u.id, username: u.username, full_name: u.full_name, role: u.role, must_change_password: u.must_change_password });
 });
 
 app.post("/api/logout", async (c) => {
@@ -72,9 +80,13 @@ app.get("/api/me", auth, (c) => c.json(c.get("user")));
 app.post("/api/change-password", auth, async (c) => {
   const { old_password, new_password } = await c.req.json<any>();
   if (!new_password || new_password.length < 6) return c.json({ error: "Mật khẩu mới tối thiểu 6 ký tự" }, 400);
+  if (new_password === DEFAULT_PASSWORD) return c.json({ error: "Mật khẩu mới không được trùng mật khẩu ban đầu" }, 400);
+  if (new_password === old_password) return c.json({ error: "Mật khẩu mới phải khác mật khẩu hiện tại" }, 400);
   const u = await c.env.DB.prepare("SELECT password_hash FROM users WHERE id=?").bind(c.get("user").id).first<any>();
   if (!(await verifyPassword(old_password || "", u.password_hash))) return c.json({ error: "Mật khẩu cũ không đúng" }, 400);
-  await c.env.DB.prepare("UPDATE users SET password_hash=? WHERE id=?").bind(await hashPassword(new_password), c.get("user").id).run();
+  await c.env.DB.prepare("UPDATE users SET password_hash=?,must_change_password=0 WHERE id=?").bind(await hashPassword(new_password), c.get("user").id).run();
+  // Đăng xuất các phiên khác: ai đã đăng nhập bằng mật khẩu cũ không được dùng tiếp
+  await c.env.DB.prepare("DELETE FROM sessions WHERE user_id=? AND id<>?").bind(c.get("user").id, await sha256Hex(getCookie(c, "sid")!)).run();
   return c.json({ ok: true });
 });
 
@@ -346,8 +358,8 @@ app.put("/api/admin/users/:id", auth, needAdmin, async (c) => {
 
 app.post("/api/admin/users/:id/reset-password", auth, needAdmin, async (c) => {
   const { password } = await c.req.json<{ password?: string }>();
-  const pw = password || "654321";
-  await c.env.DB.prepare("UPDATE users SET password_hash=? WHERE id=?").bind(await hashPassword(pw), c.req.param("id")).run();
+  const pw = password || DEFAULT_PASSWORD;
+  await c.env.DB.prepare("UPDATE users SET password_hash=?,must_change_password=1 WHERE id=?").bind(await hashPassword(pw), c.req.param("id")).run();
   await c.env.DB.prepare("DELETE FROM sessions WHERE user_id=?").bind(c.req.param("id")).run();
   await audit(c, "reset_password", null, c.req.param("id"));
   return c.json({ ok: true });

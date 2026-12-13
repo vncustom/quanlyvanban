@@ -93,6 +93,7 @@ Index trên `documents`: `(ngay_nhan DESC, id DESC)`, `(huong, loai)`, `don_vi_s
 1. `POST /api/login` kiểm tra `username` + mật khẩu (PBKDF2-SHA256, 50.000 vòng, so sánh hằng thời gian).
 2. Tạo token ngẫu nhiên (2 UUID), lưu **SHA-256(token)** vào `sessions` (hạn 7 ngày), trả cookie `sid` (`HttpOnly; Secure; SameSite=Lax`).
 3. Mỗi request `/api/*` (trừ login/logout) qua middleware `auth`: băm cookie, tra `sessions` ⨝ `users` (còn hạn, `active=1`). Khóa user hoặc đặt lại mật khẩu sẽ xóa các phiên của họ.
+4. **Bắt buộc đổi mật khẩu:** cờ `users.must_change_password` (migration `0005_must_change_password.sql`) bật khi seed user mới, khi admin đặt lại mật khẩu, và khi đăng nhập bằng mật khẩu ban đầu (SQL không kiểm được mã băm nên phát hiện lúc đăng nhập; migration xóa mọi phiên để ai cũng đi qua bước này). Khi cờ bật, `auth` trả 403 cho mọi route trừ `/api/me` và `/api/change-password`. Đổi xong thì tắt cờ và xóa các phiên khác của user.
 
 ### 4.2 Upload văn bản
 ```
@@ -157,7 +158,7 @@ mỗi phút: (chưa đủ giãn cách import_interval phút → thoát) → khó
 | Phạm vi quyền Drive | Refresh token có scope `drive` (toàn quyền Drive của tài khoản chủ). Nên dùng tài khoản riêng cho app nếu lo ngại |
 | Dữ liệu cá nhân | `Danh sách_user.csv` có SĐT/email; không đưa lên git công khai |
 
-Rủi ro còn lại: mật khẩu ban đầu giống nhau (`654321`) và **không bắt buộc đổi**; chưa giới hạn số lần đăng nhập sai (có thể bổ sung Cloudflare WAF rate limiting).
+Rủi ro còn lại: mật khẩu ban đầu giống nhau (`654321`): dù bắt buộc đổi, ai biết username vẫn có thể đăng nhập trước chủ tài khoản chưa đổi và đặt mật khẩu mới; chưa giới hạn số lần đăng nhập sai (có thể bổ sung Cloudflare WAF rate limiting).
 
 ## 6. Hạn mức và khả năng chịu tải
 
@@ -192,7 +193,7 @@ Với quy mô ~100 người/ngày, ~30 văn bản/ngày (khoảng 11.000 văn b�
 
 - **FTS5** cho D1 nếu tìm kiếm chậm hoặc cần xếp hạng kết quả.
 - Trang **thêm/sửa user** trong Cấu hình (hiện chỉ nhập qua CSV + `npm run seed`).
-- Bắt đổi mật khẩu lần đầu và giới hạn đăng nhập sai.
+- Mật khẩu ban đầu riêng cho từng user và giới hạn đăng nhập sai.
 - Nhiều file đính kèm cho một văn bản (thêm bảng `attachments`).
 - Đưa danh mục loại văn bản vào bảng `settings` để admin tự sửa.
 - Bản sao lưu D1 và Drive tự động (Cron Trigger + `wrangler d1 export`).

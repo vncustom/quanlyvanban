@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { pbkdf2Sync, randomBytes } from "node:crypto";
 
 const ITER = 50000; // phải khớp src/worker/util.ts
-const DEFAULT_PW = process.env.DEFAULT_PW || "654321";
+const DEFAULT_PW = process.env.DEFAULT_PW || "654321"; // khớp DEFAULT_PASSWORD trong src/worker/util.ts
 
 function parseCsv(text) {
   const rows = []; let row = [], cur = "", q = false;
@@ -39,10 +39,10 @@ for (const r of data) {
   const stored = `pbkdf2$${ITER}$${salt.toString("base64")}$${hash.toString("base64")}`;
   const role = username.toLowerCase() === "lyhan" ? "admin" : "read";
   out.push(
-    `INSERT OR IGNORE INTO users(username,full_name,role,password_hash,ban,phong,to_nhom,chuc_danh,vai_tro,email,phone) VALUES (` +
+    `INSERT OR IGNORE INTO users(username,full_name,role,password_hash,ban,phong,to_nhom,chuc_danh,vai_tro,email,phone,must_change_password) VALUES (` +
       [esc(username), esc(g(r, "full_name") || username), esc(role), esc(stored), esc(g(r, "ds_ban")),
        esc(g(r, "ds_phong")), esc(g(r, "ds_to")), esc(g(r, "JobTitles")), esc(g(r, "ds_vai_tro")),
-       esc(g(r, "Email")), esc(g(r, "phone"))].join(",") + ");"
+       esc(g(r, "Email")), esc(g(r, "phone")), "1"].join(",") + ");"
   );
 }
 writeFileSync("seed_users.sql", out.join("\n") + "\n", "utf8");

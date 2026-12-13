@@ -1,5 +1,5 @@
 export const LOAI = ["Yêu cầu công tác", "Quyết định", "Quy trình", "Báo cáo", "Thông báo", "Biên bản", "Quy chế", "Công văn", "Lịch phát sóng", "Khác"];
-export type User = { id: number; username: string; full_name: string; role: "admin" | "write" | "read" };
+export type User = { id: number; username: string; full_name: string; role: "admin" | "write" | "read"; must_change_password: number };
 export type Doc = {
   id: number; so_van_ban: string; don_vi_soan_thao: string; huong: "den" | "di"; loai: string; trich_yeu: string;
   tom_tat: string; ten_file: string; mime: string; size: number; ngay_nhan: string; ghi_chu: string; created_by: number; nguoi_tao: string;

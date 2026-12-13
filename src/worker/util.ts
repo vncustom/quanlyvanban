@@ -13,6 +13,9 @@ export const MAX_FILE = 25 * 1024 * 1024;
 export const ALLOWED_EXT = ["pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "jpg", "jpeg", "png", "txt"];
 export const HUONG_LABEL: Record<string, string> = { den: "Văn bản đến", di: "Văn bản đi" };
 
+// Dùng chung cho mọi tài khoản mới nên phải đổi trước khi dùng app. Khớp scripts/gen-seed.mjs.
+export const DEFAULT_PASSWORD = "654321";
+
 const ITER = 50000; // khớp scripts/gen-seed.mjs
 const b64 = (b: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(b)));
 const unb64 = (s: string) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0)) as Uint8Array<ArrayBuffer>;

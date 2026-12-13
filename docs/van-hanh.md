@@ -86,7 +86,7 @@ Lệnh này lần lượt: build frontend → deploy `gemini-proxy` → deploy W
 npx tsc --noEmit            # kiểm tra kiểu (trước khi deploy)
 npx wrangler tail           # xem log trực tiếp khi thử trên web
 ```
-Mở địa chỉ Worker, đăng nhập `lyhan` / `654321`.
+Mở địa chỉ Worker, đăng nhập `lyhan` / `654321` rồi đổi mật khẩu ngay (app bắt buộc).
 
 ## 3. Cấu hình: secret, biến và file cấu hình
 
@@ -151,7 +151,7 @@ npx wrangler d1 execute quanlyvanban --remote --command "DELETE FROM drive_folde
 - [ ] Bấm **✨ Trích xuất bằng AI** với file thử: ba bốn ô tự điền.
 - [ ] Mở thử một file `.docx` và `.xlsx` để kiểm tra xem trước.
 - [ ] Thử đăng nhập bằng một tài khoản chỉ đọc: không thấy nút upload, vào `#/admin` bị từ chối.
-- [ ] Thông báo cho người dùng địa chỉ app và mật khẩu ban đầu `654321`; nhắc họ **tự đổi mật khẩu** ở trang tài khoản (tên hiển thị góc trên bên phải), vì app không bắt buộc đổi.
+- [ ] Thông báo cho người dùng địa chỉ app và mật khẩu ban đầu `654321`; lần đăng nhập đầu app bắt buộc đổi mật khẩu. Nhắc họ đăng nhập sớm: tài khoản chưa đổi thì ai biết username cũng vào được.
 - [ ] Dọn dữ liệu thử (mục 4).
 
 ## 6. Chạy thường trực
@@ -200,7 +200,7 @@ Vào Cloudflare Dashboard → **Workers & Pages → quanlyvanban → Metrics** (
 
 - **User mới / đổi thông tin ban phòng:** thêm dòng vào `Danh sách_user.csv`, rồi chạy `npm run seed` + `npm run seed:remote`. Lệnh chỉ **thêm user chưa có**; user cũ giữ nguyên (không đổi quyền, mật khẩu, ban/phòng). Muốn sửa thông tin user cũ thì sửa trực tiếp bằng SQL, ví dụ: `npx wrangler d1 execute quanlyvanban --remote --command "UPDATE users SET phong='Phòng X' WHERE username='abc'"`.
 - **Cấp/thu quyền, khóa tài khoản:** trang **Cấu hình → Phân quyền user**. Khóa tài khoản sẽ đăng xuất ngay mọi phiên của họ. Không thể tự hạ quyền/khóa chính mình.
-- **Quên mật khẩu:** admin bấm **Reset mật khẩu** (về `654321`) và báo người dùng đổi lại.
+- **Quên mật khẩu:** admin bấm **Reset mật khẩu** (về `654321`) và báo người dùng đăng nhập để đặt mật khẩu mới (app bắt buộc).
 - **Đổi mật khẩu mặc định cho user nạp mới:** `$env:DEFAULT_PW="matkhaumoi"; npm run seed` (chỉ ảnh hưởng user chưa có trong DB).
 - **Xóa hẳn user:** chưa có trong giao diện. Nên **khóa** thay vì xóa (xóa user có văn bản sẽ vướng khóa ngoại `created_by`).
 
@@ -239,6 +239,10 @@ Thêm loại mới: không ảnh hưởng gì dữ liệu cũ; thư mục Drive 
 5. Folder Drive dùng chung của cách cũ không còn được đọc: nên gỡ quyền chia sẻ; file còn trong đó thì upload lại qua app.
 
 Lưu ý: thời gian xử lý mỗi file (tải + AI) thường 5–30 giây. Chạy thử local: `npx wrangler dev --test-scheduled` rồi gọi `http://127.0.0.1:8787/cdn-cgi/handler/scheduled`. Gói Workers Free giới hạn CPU rất thấp mỗi lượt; nếu log báo "Exceeded CPU limit" với file lớn, nâng lên Workers Paid.
+
+## 8.2 Bắt buộc đổi mật khẩu ban đầu
+
+Chạy `npm run db:migrate:remote` (migration `0005`) **rồi** `npm run deploy` ngay sau đó; deploy trước khi migrate thì không ai đăng nhập được. Migration đăng xuất mọi người; ai còn dùng `654321` sẽ phải đổi mật khẩu khi đăng nhập lại. Nếu dùng `DEFAULT_PW` khác `654321` cho user đã nạp trước đó thì app không nhận ra: reset mật khẩu cho họ để bật yêu cầu đổi. Nên admin đổi mật khẩu của mình ngay sau khi deploy.
 
 ## 9. Xử lý sự cố thường gặp
 

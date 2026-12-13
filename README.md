@@ -13,6 +13,7 @@ Tài liệu liên quan:
 
 **Đăng nhập (bắt buộc)**
 - Tên đăng nhập + mật khẩu, phiên 7 ngày (cookie HttpOnly). User tự đổi được mật khẩu ở trang tài khoản.
+- **Bắt buộc đổi mật khẩu** khi còn dùng mật khẩu ban đầu hoặc vừa được admin đặt lại: chưa đổi thì server không cho dùng chức năng nào khác. Mật khẩu mới không được trùng mật khẩu ban đầu; đổi xong, các phiên khác của tài khoản bị đăng xuất.
 - Danh sách user nạp từ file `Danh sách_user.csv` (mật khẩu ban đầu `654321`), `lyhan` là admin.
 
 **Tra cứu và đọc văn bản (mọi user)**
@@ -28,7 +29,7 @@ Tài liệu liên quan:
 - **⚡ Upload tự động:** chọn nhiều file rồi bấm Upload; app đưa file lên Drive (thuộc sở hữu tài khoản của app), AI trích xuất lần lượt từng file và xếp vào `Văn bản đến / <Loại>`. Có bảng theo dõi trạng thái, thử lại khi lỗi.
 
 **Admin – mục Cấu hình**
-- **Phân quyền user:** chỉ đọc / được ghi / admin; khóa tài khoản; đặt lại mật khẩu về `654321`.
+- **Phân quyền user:** chỉ đọc / được ghi / admin; khóa tài khoản; đặt lại mật khẩu về `654321` (người dùng phải đổi ở lần đăng nhập sau).
 - **Google Drive:** dán link folder gốc "Văn bản đến" và "Văn bản đi"; app tự tạo 9 thư mục con theo loại.
 - **Upload tự động:** đặt khoảng cách (phút) giữa 2 văn bản, xem hàng đợi của mọi người.
 - **Nhật ký:** 200 thao tác gần nhất (upload, sửa, xóa, đổi quyền, AI…).
@@ -100,7 +101,7 @@ GEMINI_API_KEY=...
 npm run dev      # build frontend + wrangler dev tại http://127.0.0.1:8787
 ```
 
-Đăng nhập `lyhan` / `654321`. Chạy local nút AI gọi thẳng Gemini (không qua proxy) nên có thể gặp lỗi vùng; trên bản deploy thì đã xử lý.
+Đăng nhập `lyhan` / `654321` (app yêu cầu đổi mật khẩu ngay). Chạy local nút AI gọi thẳng Gemini (không qua proxy) nên có thể gặp lỗi vùng; trên bản deploy thì đã xử lý.
 
 ## 5. Triển khai
 
@@ -132,6 +133,8 @@ npm run deploy                             # build + deploy gemini-proxy + Worke
 | `GET/PUT /api/admin/users…`, `POST /api/admin/users/:id/reset-password` | admin | Quản lý user |
 | `GET/PUT /api/admin/settings`, `GET /api/admin/log` | admin | Cấu hình Drive + upload tự động, nhật ký |
 | `POST /api/import/files`, `GET /api/import/queue`, `POST /api/import/queue/:id/retry`, `DELETE /api/import/queue/:id` | ghi | Upload tự động: gửi file, xem hàng đợi, thử lại, bỏ |
+
+Khi tài khoản còn phải đổi mật khẩu, mọi route cần đăng nhập trừ `GET /api/me` và `POST /api/change-password` trả 403.
 
 ## 7. Giới hạn đã biết
 

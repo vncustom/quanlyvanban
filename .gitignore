@@ -3,3 +3,4 @@ dist
 .wrangler
 .dev.vars
 seed_users.sql
+Danh sách_user.csv
